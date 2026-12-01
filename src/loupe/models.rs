@@ -235,8 +235,15 @@ impl LoupeCheck {
             }),
             assigned_to: s(v, "assigned_to"),
             assigned_at: s(v, "assigned_at"),
-            case_id: s(v, "case_id"),
-            round: u(v, "round").map(|r| r as u32),
+            case_id: v
+                .get("case")
+                .and_then(|c| s(c, "case_id"))
+                .or_else(|| s(v, "case_id")),
+            round: v
+                .get("case")
+                .and_then(|c| u(c, "round"))
+                .or_else(|| u(v, "round"))
+                .map(|r| r as u32),
             applicant: match v.get("applicant") {
                 Some(Value::String(a)) => Some(a.clone()),
                 Some(a @ Value::Object(_)) => s(a, "reference"),

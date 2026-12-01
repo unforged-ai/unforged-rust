@@ -14,8 +14,8 @@ pub use api::{
     Overview, OverviewCount, OverviewFinding, Requests, RulesTried, SavedPolicy, Summary,
 };
 pub use cases::{
-    Case, CaseApplicant, CaseFilters, CaseReview, CaseRound, Cases, DocumentRequest, NewCase,
-    Replaces,
+    Case, CaseApplicant, CaseAsk, CaseEvent, CaseFilters, CaseReview, CaseRound, Cases, Comparison,
+    DocumentRequest, NewCase, Replacement, Replaces, Suggestion,
 };
 pub use models::{
     Assurance, CheckedDocument, DocumentResult, LoupeCheck, LoupeReport, LoupeResult, Review,
