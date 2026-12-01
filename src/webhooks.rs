@@ -120,6 +120,91 @@ fn parse(payload: &[u8]) -> Result<WebhookEvent> {
     })
 }
 
+/// A Loupe event, read from a webhook's `type` and `data`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoupeEvent {
+    /// A check finished: fetch it by `check_id` for the whole result.
+    CheckCompleted {
+        check_id: String,
+        verdict: Option<String>,
+        probability: Option<f64>,
+        top_reasons: Vec<String>,
+        /// Set when the check is a round of a case.
+        case_id: Option<String>,
+    },
+    /// A check couldn't be done.
+    CheckFailed { check_id: String, error: String },
+    /// Something happened to a case: `opened`, `more_requested`, `round_added` or `decided`.
+    Case {
+        what: String,
+        case_id: String,
+        round: Option<u32>,
+        check_id: Option<String>,
+        outcome: Option<String>,
+    },
+    /// An introducer's share of flagged checks has reached your alert setting.
+    IntroducerFlagged {
+        introducer_id: String,
+        introducer_name: Option<String>,
+        checks: u64,
+        flagged: u64,
+        flagged_share: f64,
+    },
+    /// Sent once when an endpoint is created.
+    Test { webhook_id: String },
+}
+
+impl WebhookEvent {
+    /// The event as a Loupe event, or `None` when it's another product's or one this version
+    /// doesn't know yet (`event_type` and `data` still have it).
+    pub fn loupe(&self) -> Option<LoupeEvent> {
+        use crate::json::{f, s, st, strings, u};
+        let d = &self.data;
+        match self.event_type.as_str() {
+            "loupe.check.completed" => Some(LoupeEvent::CheckCompleted {
+                check_id: st(d, "check_id"),
+                verdict: s(d, "verdict"),
+                probability: f(d, "probability"),
+                top_reasons: strings(d, "top_reasons"),
+                case_id: s(d, "case_id"),
+            }),
+            "loupe.check.failed" => Some(LoupeEvent::CheckFailed {
+                check_id: st(d, "check_id"),
+                error: st(d, "error"),
+            }),
+            "loupe.introducer.flagged" => {
+                let i = d.get("introducer").cloned().unwrap_or(Value::Null);
+                Some(LoupeEvent::IntroducerFlagged {
+                    introducer_id: st(&i, "id"),
+                    introducer_name: s(&i, "name"),
+                    checks: u(d, "checks").unwrap_or(0),
+                    flagged: u(d, "flagged").unwrap_or(0),
+                    flagged_share: f(d, "flagged_share").unwrap_or(0.0),
+                })
+            }
+            "webhook.test" => Some(LoupeEvent::Test {
+                webhook_id: st(d, "webhook_id"),
+            }),
+            t => {
+                let what = t.strip_prefix("loupe.case.")?;
+                // the case itself, or a reference to it
+                let case = d.get("case").filter(|c| c.is_object()).unwrap_or(d);
+                let case_id = s(d, "case_id")
+                    .or_else(|| s(case, "id"))
+                    .unwrap_or_default();
+                Some(LoupeEvent::Case {
+                    what: what.to_string(),
+                    case_id,
+                    round: u(d, "round").map(|r| r as u32),
+                    check_id: s(d, "check_id"),
+                    outcome: s(d, "outcome")
+                        .or_else(|| case.get("review").and_then(|r| s(r, "outcome"))),
+                })
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +262,48 @@ mod tests {
         let h = format!("t=1000,v1={good}");
         assert!(verify_at(BODY, Some(&h), "whsec", DEFAULT_TOLERANCE, 1301).is_err());
         assert!(verify_at(b"{}", Some(&h), "whsec", DEFAULT_TOLERANCE, 1000).is_err());
+    }
+
+    #[test]
+    fn loupe_events_are_typed() {
+        let e = parse(
+            br#"{"id":"evt_1","type":"loupe.case.round_added","created_at":"x",
+            "data":{"case_id":"cas_1","round":2,"check_id":"chk_9"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            e.loupe(),
+            Some(LoupeEvent::Case {
+                what: "round_added".into(),
+                case_id: "cas_1".into(),
+                round: Some(2),
+                check_id: Some("chk_9".into()),
+                outcome: None
+            })
+        );
+        let e = parse(
+            br#"{"id":"evt_2","type":"loupe.case.decided","created_at":"x",
+            "data":{"case":{"id":"cas_1","review":{"outcome":"fraud"}}}}"#,
+        )
+        .unwrap();
+        match e.loupe() {
+            Some(LoupeEvent::Case {
+                case_id, outcome, ..
+            }) => {
+                assert_eq!(case_id, "cas_1");
+                assert_eq!(outcome.as_deref(), Some("fraud"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let e = parse(br#"{"id":"evt_3","type":"loupe.introducer.flagged","created_at":"x",
+            "data":{"introducer":{"id":"br_1","name":null},"checks":40,"flagged":12,"flagged_share":0.3}}"#)
+        .unwrap();
+        assert!(matches!(
+            e.loupe(),
+            Some(LoupeEvent::IntroducerFlagged { checks: 40, .. })
+        ));
+        let e =
+            parse(br#"{"id":"evt_4","type":"job.completed","created_at":"x","data":{}}"#).unwrap();
+        assert_eq!(e.loupe(), None);
     }
 }
