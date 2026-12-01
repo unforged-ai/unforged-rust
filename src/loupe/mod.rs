@@ -1,13 +1,29 @@
 //! Loupe: check that documents haven't been altered or made up, through the API or offline.
+mod api;
+mod cases;
 mod models;
+mod story;
 
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
+pub use api::{
+    AuditFile, Embed, IntroducerFigures, Introducers, KeepInFolio, LoupeAccount, NewRequest,
+    Overview, OverviewCount, OverviewFinding, Requests, RulesTried, SavedPolicy, Summary,
+};
+pub use cases::{
+    Case, CaseApplicant, CaseFilters, CaseReview, CaseRound, Cases, DocumentRequest, NewCase,
+    Replaces,
+};
 pub use models::{
     Assurance, CheckedDocument, DocumentResult, LoupeCheck, LoupeReport, LoupeResult, Review,
     Signal,
+};
+pub use story::{
+    ApplicantKind, Commitments, Deposit, DepositPart, Figure, Income, IncomeSource, Job,
+    MoneyStory, PayMonth, PayRow, StoryNote, Unconfirmed,
 };
 
 use crate::client::{Backend, OfflineSettings, Unforged};
@@ -34,6 +50,45 @@ pub struct LoupeOptions {
     pub lookups: bool,
     /// How long to wait for the answer.
     pub timeout: Option<Duration>,
+    /// Online: your reference for the applicant.
+    pub applicant: Option<String>,
+    /// Online: the broker or introducer who sent the documents.
+    pub introducer: Option<Introducer>,
+    /// Online: what the applicant told you, to compare with the documents.
+    pub declared: Option<Declared>,
+}
+
+/// A broker or introducer, by your own id for them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Introducer {
+    pub id: String,
+    pub name: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Introducer {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+}
+
+/// What the applicant told you about themselves.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Declared {
+    pub name: Option<String>,
+    pub postcode: Option<String>,
+    /// In pounds.
+    pub yearly_income: Option<u64>,
 }
 
 impl LoupeOptions {
@@ -56,6 +111,21 @@ impl LoupeOptions {
         self.timeout = Some(timeout);
         self
     }
+
+    pub fn applicant(mut self, reference: impl Into<String>) -> Self {
+        self.applicant = Some(reference.into());
+        self
+    }
+
+    pub fn introducer(mut self, introducer: Introducer) -> Self {
+        self.introducer = Some(introducer);
+        self
+    }
+
+    pub fn declared(mut self, declared: Declared) -> Self {
+        self.declared = Some(declared);
+        self
+    }
 }
 
 /// What someone decided about a check.
@@ -67,7 +137,7 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Outcome::Genuine => "genuine",
             Outcome::Fraud => "fraud",
@@ -152,6 +222,69 @@ impl<'a> Loupe<'a> {
         })
     }
 
+    /// Fraud cases: open one, add rounds of documents, ask for more and decide. Offline they go
+    /// through the local API (`unforged-loupe serve`); you keep the case ids between runs.
+    pub fn cases(&self) -> Cases<'a> {
+        Cases {
+            http: self.client.api(),
+        }
+    }
+
+    /// Upload links to send applicants (online only).
+    pub fn requests(&self) -> Result<Requests<'a>> {
+        Ok(Requests {
+            http: self.client.hosted(
+                "upload links are pages we host, so they're online only: ask for the documents yourself and check them with check()",
+            )?,
+        })
+    }
+
+    /// Record what the person who looked at a check decided, and why. Offline this goes
+    /// through the local API.
+    pub async fn review(&self, check_id: &str, outcome: Outcome, note: &str) -> Result<LoupeCheck> {
+        LoupeChecks {
+            http: self.client.api(),
+        }
+        .review(check_id, outcome, note)
+        .await
+    }
+
+    /// A short write-up of a check for the person deciding, or `None` when summaries are off.
+    /// Offline this goes through the local API.
+    pub async fn summary(&self, check_id: &str) -> Result<Option<Summary>> {
+        api::summary(self.client.api(), check_id).await
+    }
+
+    /// How each introducer's documents compare, over the last `days` (online only).
+    pub async fn introducers(&self, days: Option<u32>) -> Result<Introducers> {
+        api::introducers(
+            self.client.hosted(
+                "introducer figures come from all your checks online, so they're online only",
+            )?,
+            days,
+        )
+        .await
+    }
+
+    /// Your checks over the last `days`, by kind, issuer, channel and introducer (online only).
+    pub async fn overview(&self, days: Option<u32>) -> Result<Overview> {
+        api::overview(
+            self.client
+                .hosted("the overview comes from all your checks online, so it's online only")?,
+            days,
+        )
+        .await
+    }
+
+    /// Settings, policies, documents, Folio, embeds and webhooks (online only).
+    pub fn account(&self) -> Result<LoupeAccount<'a>> {
+        Ok(LoupeAccount {
+            http: self
+                .client
+                .hosted("Loupe's settings and policies live in your Unforged account, so they're online only")?,
+        })
+    }
+
     /// Who this offline copy is licensed to, what it can do, and until when (offline only).
     pub async fn licence(&self) -> Result<OfflineLicence> {
         match &*self.client.backend {
@@ -170,43 +303,7 @@ pub struct LoupeChecks<'a> {
 impl LoupeChecks<'_> {
     /// Send documents to be checked, without waiting.
     pub async fn create(&self, files: Vec<File>, options: &LoupeOptions) -> Result<LoupeCheck> {
-        let mut parts = Vec::new();
-        for f in crate::files::expand(files)? {
-            match f {
-                File::Url(_) | File::PartName(_) => {
-                    return Err(Error::invalid(
-                        "Loupe checks the documents you send: pass files or bytes",
-                    ))
-                }
-                f => {
-                    let (name, data) = f.read().await?;
-                    let name = name.unwrap_or_else(|| {
-                        format!(
-                            "document-{}{}",
-                            parts.len() + 1,
-                            crate::files::extension(&data)
-                        )
-                    });
-                    parts.push(Part::file("file", name, data));
-                }
-            }
-        }
-        if let Some(p) = &options.policy {
-            let v = match p {
-                Policy::Named(n) => json!({ "name": n }),
-                Policy::Json(v) => v.clone(),
-                Policy::File(path) => {
-                    let data = tokio::fs::read(path).await?;
-                    serde_json::from_slice(&data).map_err(|e| {
-                        Error::invalid(format!("{} isn't a policy: {e}", path.display()))
-                    })?
-                }
-            };
-            parts.push(Part::json("policy", &v));
-        }
-        if let Some(v) = &options.loupe_version {
-            parts.push(Part::text("loupe_version", v));
-        }
+        let parts = check_parts(files, options).await?;
         let (ct, body) = multipart(parts);
         let r = Request::post("/loupe/checks").raw(ct, body);
         Ok(LoupeCheck::from_json(&self.http.json(r).await?))
@@ -272,6 +369,65 @@ impl LoupeChecks<'_> {
             .json(json!({ "to": to }));
         Ok(LoupeCheck::from_json(&self.http.json(r).await?))
     }
+}
+
+/// The multipart parts for documents to check, shared by checks and case rounds.
+pub(crate) async fn check_parts(files: Vec<File>, options: &LoupeOptions) -> Result<Vec<Part>> {
+    let mut parts = Vec::new();
+    for f in crate::files::expand(files)? {
+        match f {
+            File::Url(_) | File::PartName(_) => {
+                return Err(Error::invalid(
+                    "Loupe checks the documents you send: pass files or bytes",
+                ))
+            }
+            f => {
+                let (name, data) = f.read().await?;
+                let name = name.unwrap_or_else(|| {
+                    format!(
+                        "document-{}{}",
+                        parts.len() + 1,
+                        crate::files::extension(&data)
+                    )
+                });
+                parts.push(Part::file("file", name, data));
+            }
+        }
+    }
+    if let Some(p) = &options.policy {
+        let v = match p {
+            Policy::Named(n) => json!({ "name": n }),
+            Policy::Json(v) => v.clone(),
+            Policy::File(path) => {
+                let data = tokio::fs::read(path).await?;
+                serde_json::from_slice(&data).map_err(|e| {
+                    Error::invalid(format!("{} isn't a policy: {e}", path.display()))
+                })?
+            }
+        };
+        parts.push(Part::json("policy", &v));
+    }
+    if let Some(v) = &options.loupe_version {
+        parts.push(Part::text("loupe_version", v));
+    }
+    if let Some(a) = &options.applicant {
+        parts.push(Part::text("applicant", a));
+    }
+    if let Some(i) = &options.introducer {
+        parts.push(Part::json(
+            "introducer",
+            &crate::model::strip_nulls(json!({ "id": i.id, "name": i.name })),
+        ));
+    }
+    if let Some(d) = &options.declared {
+        parts.push(Part::json(
+            "declared",
+            &crate::model::strip_nulls(
+                json!({ "name": d.name, "postcode": d.postcode, "yearly_income": d.yearly_income }),
+            ),
+        ));
+    }
+    Ok(parts)
 }
 
 fn check_id_ok(id: &str) -> Result<&str> {

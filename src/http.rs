@@ -274,10 +274,12 @@ impl Transport {
         let mut h = HeaderMap::new();
         let bad =
             |what: &str| Error::invalid(format!("the {what} has characters a header can't carry"));
-        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.config.api_key))
-            .map_err(|_| bad("API key"))?;
-        auth.set_sensitive(true);
-        h.insert(AUTHORIZATION, auth);
+        if !self.config.api_key.is_empty() {
+            let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.config.api_key))
+                .map_err(|_| bad("API key"))?;
+            auth.set_sensitive(true);
+            h.insert(AUTHORIZATION, auth);
+        }
         h.insert(ACCEPT, HeaderValue::from_static(req.accept));
         h.insert(
             USER_AGENT,
