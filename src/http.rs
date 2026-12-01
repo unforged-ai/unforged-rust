@@ -1,14 +1,13 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Method;
 use serde_json::Value;
 
-use crate::error::{ApiError, ApiErrorKind, Error, Result};
+use crate::error::{ApiError, Error, Result};
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.unforged.sh";
-const REGION_SUFFIX: &str = ".unforged.sh";
 const RETRY_STATUS: [u16; 5] = [408, 429, 502, 503, 504];
 const RETRY_CODES: [&str; 5] = [
     "idempotency_in_progress",
@@ -233,7 +232,7 @@ pub(crate) struct HttpConfig {
 pub(crate) struct Transport {
     client: reqwest::Client,
     config: Arc<HttpConfig>,
-    base_url: Arc<RwLock<String>>,
+    base_url: String,
 }
 
 impl Transport {
@@ -249,25 +248,17 @@ impl Transport {
         let base = config.base_url.trim_end_matches('/').to_string();
         Ok(Self {
             client,
-            base_url: Arc::new(RwLock::new(base)),
+            base_url: base,
             config: Arc::new(config),
         })
     }
 
     pub fn base_url(&self) -> String {
-        self.base_url
-            .read()
-            .map(|b| b.clone())
-            .unwrap_or_else(|p| p.into_inner().clone())
+        self.base_url.clone()
     }
 
     pub fn poll_interval(&self) -> Duration {
         self.config.poll_interval
-    }
-
-    fn set_base_url(&self, url: &str) {
-        let mut b = self.base_url.write().unwrap_or_else(|p| p.into_inner());
-        *b = url.trim_end_matches('/').to_string();
     }
 
     fn headers(&self, req: &Request, once: bool) -> Result<HeaderMap> {
@@ -334,7 +325,6 @@ impl Transport {
             Body::Json(v) => Some(v.to_string().into_bytes()),
             Body::Raw { data, .. } => Some(data.clone()),
         };
-        let mut followed_region = false;
         let mut attempt = 0u32;
         loop {
             let base = self.base_url();
@@ -363,14 +353,9 @@ impl Transport {
             if resp.status < 400 || ok.contains(&resp.status) {
                 return Ok(resp);
             }
+            // A 421 (wrong region) comes back as an error naming the region and its API host,
+            // rather than being followed, so data only goes where the client was pointed.
             let err = to_error(&resp);
-            if err.kind == ApiErrorKind::WrongRegion && !followed_region {
-                if let Some(host) = err.api_host().filter(|h| may_follow(h)) {
-                    self.set_base_url(host);
-                    followed_region = true;
-                    continue;
-                }
-            }
             let mut retryable = (RETRY_STATUS.contains(&resp.status)
                 || err
                     .code
@@ -437,15 +422,6 @@ fn describe(e: &reqwest::Error) -> &'static str {
     }
 }
 
-fn may_follow(host: &str) -> bool {
-    let Ok(u) = url::Url::parse(host) else {
-        return false;
-    };
-    let name = u.host_str().unwrap_or("").to_ascii_lowercase();
-    u.scheme() == "https"
-        && (name == REGION_SUFFIX.trim_start_matches('.') || name.ends_with(REGION_SUFFIX))
-}
-
 fn to_error(resp: &Response) -> ApiError {
     let problem = match serde_json::from_slice::<Value>(&resp.body) {
         Ok(v @ Value::Object(_)) => v,
@@ -501,15 +477,6 @@ mod tests {
         assert!(not_idempotent("/nib/webhooks/wh_1/secret/roll"));
         assert!(!not_idempotent("/nib/webhooks/a/b/secret/roll"));
         assert!(!not_idempotent("/nib/checks"));
-    }
-
-    #[test]
-    fn only_our_hosts_are_followed() {
-        assert!(may_follow("https://eu.api.unforged.sh"));
-        assert!(may_follow("https://unforged.sh"));
-        assert!(!may_follow("http://eu.api.unforged.sh"));
-        assert!(!may_follow("https://unforged.sh.example.com"));
-        assert!(!may_follow("https://evilunforged.sh"));
     }
 
     #[test]

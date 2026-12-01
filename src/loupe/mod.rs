@@ -56,6 +56,9 @@ pub struct LoupeOptions {
     pub introducer: Option<Introducer>,
     /// Online: what the applicant told you, to compare with the documents.
     pub declared: Option<Declared>,
+    /// Your own `Idempotency-Key` for sending the documents, so sending them again with the same
+    /// key gives back the same check. Without one, each call makes its own.
+    pub idempotency_key: Option<String>,
 }
 
 /// A broker or introducer, by your own id for them.
@@ -119,6 +122,11 @@ impl LoupeOptions {
 
     pub fn introducer(mut self, introducer: Introducer) -> Self {
         self.introducer = Some(introducer);
+        self
+    }
+
+    pub fn idempotency_key(mut self, key: impl Into<String>) -> Self {
+        self.idempotency_key = Some(key.into());
         self
     }
 
@@ -213,12 +221,11 @@ impl<'a> Loupe<'a> {
         }
     }
 
-    /// Checks through the API: queue, history, evidence packs and decisions (online only).
+    /// Checks through the API: queue, history, evidence packs and decisions. Offline these go
+    /// to the local API (`unforged-loupe serve`), which answers in the same shapes.
     pub fn checks(&self) -> Result<LoupeChecks<'a>> {
         Ok(LoupeChecks {
-            http: self.client.hosted(
-                "offline, check answers straight away: there are no checks to list, review or assign",
-            )?,
+            http: self.client.api(),
         })
     }
 
@@ -305,7 +312,10 @@ impl LoupeChecks<'_> {
     pub async fn create(&self, files: Vec<File>, options: &LoupeOptions) -> Result<LoupeCheck> {
         let parts = check_parts(files, options).await?;
         let (ct, body) = multipart(parts);
-        let r = Request::post("/loupe/checks").raw(ct, body);
+        let mut r = Request::post("/loupe/checks").raw(ct, body);
+        if let Some(key) = &options.idempotency_key {
+            r = r.idempotency_key(key);
+        }
         Ok(LoupeCheck::from_json(&self.http.json(r).await?))
     }
 

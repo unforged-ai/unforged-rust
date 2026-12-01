@@ -46,10 +46,12 @@ pub fn verify_signature(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    verify_at(payload, header, secret, tolerance, now)
+    verify_signature_at(payload, header, secret, tolerance, now)
 }
 
-fn verify_at(
+/// [`verify_signature`] as if it were `now` (Unix seconds): for tests, and for replaying a
+/// webhook you stored with the time it arrived.
+pub fn verify_signature_at(
     payload: &[u8],
     header: Option<&str>,
     secret: &str,
@@ -226,7 +228,7 @@ mod tests {
     #[test]
     fn a_good_signature_verifies() {
         let h = format!("t=1000,v1={}", sign("whsec", 1000, BODY));
-        verify_at(BODY, Some(&h), "whsec", DEFAULT_TOLERANCE, 1100).unwrap();
+        verify_signature_at(BODY, Some(&h), "whsec", DEFAULT_TOLERANCE, 1100).unwrap();
         let e = parse(BODY).unwrap();
         assert_eq!(e.event_type, "job.completed");
         assert_eq!(e.data["job_id"], "j");
@@ -239,7 +241,7 @@ mod tests {
             "0".repeat(64),
             sign("whsec", 1000, BODY)
         );
-        verify_at(BODY, Some(&h), "whsec", DEFAULT_TOLERANCE, 1000).unwrap();
+        verify_signature_at(BODY, Some(&h), "whsec", DEFAULT_TOLERANCE, 1000).unwrap();
     }
 
     #[test]
@@ -256,12 +258,12 @@ mod tests {
             Some(format!("t=1000,v1={good}é")),
         ];
         for h in cases {
-            let r = verify_at(BODY, h.as_deref(), "whsec", DEFAULT_TOLERANCE, 1000);
+            let r = verify_signature_at(BODY, h.as_deref(), "whsec", DEFAULT_TOLERANCE, 1000);
             assert!(matches!(r, Err(Error::WebhookSignature(_))), "{h:?}");
         }
         let h = format!("t=1000,v1={good}");
-        assert!(verify_at(BODY, Some(&h), "whsec", DEFAULT_TOLERANCE, 1301).is_err());
-        assert!(verify_at(b"{}", Some(&h), "whsec", DEFAULT_TOLERANCE, 1000).is_err());
+        assert!(verify_signature_at(BODY, Some(&h), "whsec", DEFAULT_TOLERANCE, 1301).is_err());
+        assert!(verify_signature_at(b"{}", Some(&h), "whsec", DEFAULT_TOLERANCE, 1000).is_err());
     }
 
     #[test]

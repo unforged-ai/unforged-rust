@@ -1291,6 +1291,7 @@ name = "unforged"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

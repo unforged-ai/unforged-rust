@@ -126,7 +126,7 @@ if let Some(summary) = client.loupe().summary(&check.id).await? {
 | `loupe().cases()` | open, list, get, `add_round`, `ask_for_more`, `suggestions`, `review` | both |
 | `loupe().review(check, outcome, note)` | record what your team decided | both |
 | `loupe().summary(check)` | a short write-up for the person deciding | both |
-| `loupe().checks()` | create, get, wait, list, evidence pack, assign | online |
+| `loupe().checks()` | create, get, wait, list, evidence pack, assign | both (offline, through your local API) |
 | `loupe().requests()` | upload links to send applicants | online |
 | `loupe().introducers(days)` | how each broker's documents compare | online |
 | `loupe().overview(days)` | your checks by kind, issuer, channel and introducer | online |
