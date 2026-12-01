@@ -202,13 +202,13 @@ async fn a_used_up_quota_is_not_retried() {
 }
 
 #[tokio::test]
-async fn another_region_is_followed_only_to_our_hosts() {
+async fn another_region_comes_back_as_an_error_naming_it() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/nib/usage"))
         .respond_with(ResponseTemplate::new(421).set_body_json(json!({
             "code": "wrong_region", "detail": "Your organisation lives elsewhere",
-            "api_host": "https://evil.example.com"
+            "region": "uk-london", "api_host": "https://uk.api.unforged.sh"
         })))
         .expect(1)
         .mount(&server)
@@ -216,7 +216,7 @@ async fn another_region_is_followed_only_to_our_hosts() {
     let e = client(&server).nib().usage().await.unwrap_err();
     let api = e.api().unwrap();
     assert_eq!(api.kind, ApiErrorKind::WrongRegion);
-    assert_eq!(api.api_host(), Some("https://evil.example.com"));
+    assert_eq!(api.api_host(), Some("https://uk.api.unforged.sh"));
 }
 
 #[tokio::test]

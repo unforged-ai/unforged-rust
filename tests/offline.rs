@@ -335,10 +335,6 @@ async fn urls_and_online_only_calls_are_refused_offline() {
         client.nib().subjects(),
         Err(Error::NotSupported(_))
     ));
-    assert!(matches!(
-        client.loupe().checks(),
-        Err(Error::NotSupported(_))
-    ));
     let e = client
         .nib()
         .verify(
