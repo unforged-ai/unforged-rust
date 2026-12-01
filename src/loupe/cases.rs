@@ -23,6 +23,34 @@ pub struct CaseApplicant {
     pub extra: Map<String, Value>,
 }
 
+/// How a new document compares with the one it replaces, by the details both show. A
+/// difference isn't a finding on its own (a new statement covers new dates); it shows where to
+/// look.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Comparison {
+    pub same: Vec<String>,
+    pub differ: Vec<String>,
+    /// Details one of the two didn't show.
+    pub unread: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A document in a round that takes the place of an earlier one.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Replacement {
+    /// The new document, by its index in this round.
+    pub index: u32,
+    pub replaces_round: u32,
+    pub replaces_index: u32,
+    /// Set once the round has been checked.
+    pub comparison: Option<Comparison>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// One round of documents in a case.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
@@ -31,7 +59,14 @@ pub struct CaseRound {
     pub round: u32,
     /// The check that looked at this round's documents.
     pub check_id: String,
+    /// `queued`, `running`, `completed` or `failed`.
+    pub status: String,
     pub created_at: String,
+    /// How the documents came in, such as `upload_link` when the applicant uploaded them.
+    pub channel: String,
+    pub replaces: Vec<Replacement>,
+    /// Documents of this round a later round replaced, by index. They're kept.
+    pub replaced: Vec<u32>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -43,7 +78,53 @@ pub struct CaseReview {
     /// `genuine`, `fraud` or `inconclusive`.
     pub outcome: String,
     pub note: Option<String>,
+    /// The round the decision was made on.
+    pub round: u32,
     pub by: String,
+    pub at: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Something asked of the applicant in a case.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CaseAsk {
+    pub id: String,
+    pub asks: Vec<String>,
+    pub note: Option<String>,
+    /// We emailed the applicant a link.
+    pub sent: bool,
+    pub created_at: String,
+    /// `YYYY-MM-DD`: when the case comes back to you if nothing has arrived.
+    pub chase_on: Option<String>,
+    /// The applicant has sent documents back.
+    pub answered: bool,
+    /// The link, only in the answer to `ask_for_more` when it was sent.
+    pub url: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Something Loupe suggests asking the applicant for, and why.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Suggestion {
+    pub ask: String,
+    pub why: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Something that happened in a case.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CaseEvent {
+    /// `opened`, `round_added`, `more_requested` or `decided`.
+    pub action: String,
+    pub by: String,
+    pub round: Option<u32>,
+    pub detail: Value,
     pub at: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -78,15 +159,24 @@ pub struct Case {
     pub id: String,
     pub applicant: CaseApplicant,
     pub introducer: Option<Introducer>,
-    pub fraud_type: Option<String>,
-    /// `to_decide`, `waiting` (for the applicant's documents) or `decided`.
+    /// `mortgages`, `personal_lending`, `banking`, `motor_finance`, `bnpl`, `lettings` or
+    /// `insurance_claims`.
+    pub fraud_type: String,
+    /// `to_decide`, `waiting` (for the applicant, until `chase_on`) or `decided`.
     pub status: String,
+    /// The chase date passed with nothing back, so it's yours to decide again.
+    pub nothing_back: bool,
+    /// `YYYY-MM-DD`, while waiting.
+    pub chase_on: Option<String>,
     pub rounds: Vec<CaseRound>,
-    pub requests: Vec<DocumentRequest>,
+    pub requests: Vec<CaseAsk>,
     pub review: Option<CaseReview>,
     /// Your matter, when the case belongs to one.
     pub matter_id: Option<String>,
+    pub created_by: String,
     pub created_at: String,
+    /// What happened, in order (only when you get one case).
+    pub history: Vec<CaseEvent>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -105,16 +195,18 @@ pub struct NewCase {
     pub email: Option<String>,
     pub reference: Option<String>,
     pub introducer: Option<Introducer>,
-    /// The kind of fraud the case looks into, such as `income`.
-    pub fraud_type: Option<String>,
+    /// The kind of lending or cover the case is about: `mortgages`, `personal_lending`,
+    /// `banking`, `motor_finance`, `bnpl`, `lettings` or `insurance_claims`.
+    pub fraud_type: String,
     pub matter_id: Option<String>,
 }
 
 impl NewCase {
-    /// A case about this applicant.
-    pub fn applicant(name: impl Into<String>) -> Self {
+    /// A case about this applicant, for this kind of lending or cover, such as `mortgages`.
+    pub fn new(name: impl Into<String>, fraud_type: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            fraud_type: fraud_type.into(),
             ..Self::default()
         }
     }
@@ -131,11 +223,6 @@ impl NewCase {
 
     pub fn introducer(mut self, introducer: Introducer) -> Self {
         self.introducer = Some(introducer);
-        self
-    }
-
-    pub fn fraud_type(mut self, fraud_type: impl Into<String>) -> Self {
-        self.fraud_type = Some(fraud_type.into());
         self
     }
 
@@ -164,6 +251,8 @@ impl Replaces {
 pub struct CaseFilters {
     /// `to_decide`, `waiting` or `decided`.
     pub status: Option<String>,
+    /// Only the cases of this matter.
+    pub matter_id: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }
@@ -184,15 +273,18 @@ impl Cases<'_> {
         if case.name.trim().is_empty() {
             return Err(Error::invalid("a case needs the applicant's name"));
         }
+        if case.fraud_type.trim().is_empty() {
+            return Err(Error::invalid(
+                "a case needs its fraud type, such as mortgages or personal_lending",
+            ));
+        }
         let mut body = json!({
             "applicant": { "name": case.name, "email": case.email, "reference": case.reference },
         });
         if let Some(i) = case.introducer {
             body["introducer"] = json!({ "id": i.id, "name": i.name });
         }
-        if let Some(t) = case.fraud_type {
-            body["fraud_type"] = json!(t);
-        }
+        body["fraud_type"] = json!(case.fraud_type);
         if let Some(m) = case.matter_id {
             body["matter_id"] = json!(m);
         }
@@ -204,7 +296,8 @@ impl Cases<'_> {
     pub async fn list(&self, filters: &CaseFilters) -> Result<Page<Case>> {
         let r = Request::get("/loupe/cases")
             .opt("status", filters.status.as_ref())
-            .opt("starting_after", filters.cursor.as_ref())
+            .opt("matter_id", filters.matter_id.as_ref())
+            .opt("cursor", filters.cursor.as_ref())
             .opt("limit", filters.limit);
         let v = self.http.json(r).await?;
         Ok(Page {
@@ -259,22 +352,34 @@ impl Cases<'_> {
         Ok(LoupeCheck::from_json(&v))
     }
 
-    /// Ask the applicant for more documents. With `send`, we email them the upload link;
-    /// without, you get the link to send yourself.
+    /// Ask the applicant for more documents. With `send`, we email them a link and the case
+    /// waits `days` (1 to 7, else 7) for them; without, the ask is only recorded.
     pub async fn ask_for_more(
         &self,
         case_id: &str,
         asks: &[&str],
         note: Option<&str>,
+        days: Option<u32>,
         send: bool,
-    ) -> Result<DocumentRequest> {
+    ) -> Result<CaseAsk> {
         if asks.is_empty() {
             return Err(Error::invalid("say what you'd like the applicant to send"));
         }
+        if days.is_some_and(|d| !(1..=7).contains(&d)) {
+            return Err(Error::invalid("days is from 1 to 7"));
+        }
         let r = Request::post(format!("/loupe/cases/{}/requests", case_id_ok(case_id)?)).json(
-            crate::model::strip_nulls(json!({ "asks": asks, "note": note, "send": send })),
+            crate::model::strip_nulls(
+                json!({ "asks": asks, "note": note, "days": days, "send": send }),
+            ),
         );
         decode(self.http.json(r).await?)
+    }
+
+    /// What Loupe suggests asking the applicant for, from what the rounds so far found.
+    pub async fn suggestions(&self, case_id: &str) -> Result<Vec<Suggestion>> {
+        let r = Request::get(format!("/loupe/cases/{}/suggestions", case_id_ok(case_id)?));
+        crate::model::list(&self.http.json(r).await?, "suggestions")
     }
 
     /// Record what was decided about the case, and why.

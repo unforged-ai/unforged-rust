@@ -87,7 +87,7 @@ send against what they sent before. The same code works online and offline:
 use unforged::loupe::{LoupeOptions, NewCase, Outcome, Replaces};
 
 let cases = client.loupe().cases();
-let case = cases.open(NewCase::applicant("Sam Lee").reference("APP-1042")).await?;
+let case = cases.open(NewCase::new("Sam Lee", "mortgages").reference("APP-1042")).await?;
 cases.add_round(&case.id, ["statement.pdf", "payslip.pdf"], &[], LoupeOptions::default()).await?;
 
 // Their new statement takes the place of the first one, so the two are compared.
@@ -95,7 +95,7 @@ cases.add_round(&case.id, ["new-statement.pdf"], &[Some(Replaces::new(1, 0))], L
 cases.review(&case.id, Outcome::Genuine, "Matches the bank's own copy").await?;
 ```
 
-Online, `cases.ask_for_more(&case.id, &["Your October statement"], None, true)` emails the
+Online, `cases.ask_for_more(&case.id, &["Your October statement"], None, Some(5), true)` emails the
 applicant a link to send it. Offline, run `unforged-loupe serve` next to your code and the cases
 calls go to it (it listens on `http://127.0.0.1:8471`, or set `UNFORGED_LOCAL_URL`). Keep the case
 ids you get back: offline, your own system is where the case lives between runs.
@@ -123,7 +123,7 @@ if let Some(summary) = client.loupe().summary(&check.id).await? {
 | Call | What it's for | Where |
 |---|---|---|
 | `loupe().check(files, options)` | check documents and wait for the answer | both |
-| `loupe().cases()` | open, list, get, `add_round`, `ask_for_more`, `review` | both |
+| `loupe().cases()` | open, list, get, `add_round`, `ask_for_more`, `suggestions`, `review` | both |
 | `loupe().review(check, outcome, note)` | record what your team decided | both |
 | `loupe().summary(check)` | a short write-up for the person deciding | both |
 | `loupe().checks()` | create, get, wait, list, evidence pack, assign | online |

@@ -15,7 +15,7 @@ pub async fn run(
 ) -> unforged::Result<Case> {
     let cases = client.loupe().cases();
     let case = cases
-        .open(NewCase::applicant("Sam Lee").reference("APP-1042"))
+        .open(NewCase::new("Sam Lee", "mortgages").reference("APP-1042"))
         .await?;
     println!("opened {}", case.id);
 

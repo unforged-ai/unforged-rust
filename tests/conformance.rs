@@ -90,15 +90,12 @@ async fn play(client: &Unforged, dir: &Path, call: &str, a: &Value) -> Result<Va
             .map(|x| x.extra) }),
         "loupe.cases.open" => {
             let app = a.get("applicant").cloned().unwrap_or(Value::Null);
-            let mut c = NewCase::applicant(s(&app, "name"));
+            let mut c = NewCase::new(s(&app, "name"), s(a, "fraud_type"));
             if !s(&app, "reference").is_empty() {
                 c = c.reference(s(&app, "reference"));
             }
             if !s(&app, "email").is_empty() {
                 c = c.email(s(&app, "email"));
-            }
-            if !s(a, "fraud_type").is_empty() {
-                c = c.fraud_type(s(a, "fraud_type"));
             }
             to_json(&cases.open(c).await?)
         }
@@ -143,9 +140,18 @@ async fn play(client: &Unforged, dir: &Path, call: &str, a: &Value) -> Result<Va
             let send = a.get("send").and_then(Value::as_bool).unwrap_or(true);
             to_json(
                 &cases
-                    .ask_for_more(s(a, "case_id"), &asks, None, send)
+                    .ask_for_more(
+                        s(a, "case_id"),
+                        &asks,
+                        a.get("note").and_then(Value::as_str),
+                        a.get("days").and_then(Value::as_u64).map(|d| d as u32),
+                        send,
+                    )
                     .await?,
             )
+        }
+        "loupe.cases.suggestions" => {
+            json!({ "suggestions": cases.suggestions(s(a, "case_id")).await?.iter().map(|x| x.json()).collect::<Vec<_>>() })
         }
         "loupe.cases.review" => to_json(
             &cases

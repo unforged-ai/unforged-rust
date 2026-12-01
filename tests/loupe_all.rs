@@ -41,17 +41,22 @@ fn case(status: &str, rounds: u32, outcome: Option<&str>) -> Value {
     json!({
         "id": "cas_1", "object": "loupe.case",
         "applicant": {"name": "Sam Lee", "email": null, "reference": "APP-1042"},
-        "introducer": null, "fraud_type": null, "status": status,
-        "rounds": (1..=rounds).map(|r| json!({"round": r, "check_id": format!("chk_{r}"), "created_at": "x"})).collect::<Vec<_>>(),
+        "introducer": null, "fraud_type": "mortgages", "status": status,
+        "nothing_back": false, "chase_on": null, "created_by": "Ana",
+        "rounds": (1..=rounds).map(|r| json!({"round": r, "check_id": format!("lck_{r}"), "status": "completed",
+            "created_at": "x", "channel": "api", "replaced": if r == 1 { json!([0]) } else { json!([]) },
+            "replaces": if r == 2 { json!([{"index": 0, "replaces_round": 1, "replaces_index": 0,
+                "comparison": {"same": ["holder"], "differ": ["closing_balance"], "unread": []}}]) } else { json!([]) }
+        })).collect::<Vec<_>>(),
         "requests": [],
-        "review": outcome.map(|o| json!({"outcome": o, "note": "n", "by": "Ana", "at": "y"})),
+        "review": outcome.map(|o| json!({"outcome": o, "note": "n", "round": 2, "by": "Ana", "at": "y"})),
         "matter_id": null, "created_at": "2026-12-01T00:00:00Z", "new_field": true
     })
 }
 
 fn round_check(n: u32) -> Value {
-    json!({"id": format!("chk_{n}"), "status": "queued", "created_at": "x", "documents": [],
-           "case_id": "cas_1", "round": n})
+    json!({"id": format!("lck_{n}"), "status": "queued", "created_at": "x", "documents": [],
+           "case": {"case_id": "cas_1", "round": n}})
 }
 
 async fn mount_case_flow(server: &MockServer) {
@@ -119,7 +124,14 @@ async fn the_cases_example_runs_online() {
         .unwrap();
     assert_eq!(decided.status, "decided");
     assert_eq!(decided.review.as_ref().unwrap().outcome, "genuine");
-    assert_eq!(decided.latest_round().unwrap().round, 2);
+    let latest = decided.latest_round().unwrap();
+    assert_eq!(latest.round, 2);
+    assert_eq!(
+        latest.replaces[0].comparison.as_ref().unwrap().differ,
+        ["closing_balance"]
+    );
+    assert_eq!(decided.rounds[0].replaced, [0]);
+    assert_eq!(decided.review.as_ref().unwrap().round, 2);
     assert_eq!(decided.extra["new_field"], true);
     let rounds = replaces_sent(&server).await;
     assert!(
@@ -146,12 +158,13 @@ async fn the_same_cases_example_runs_offline_through_the_local_api() {
 }
 
 #[tokio::test]
-async fn cases_list_pages_with_starting_after_and_ask_for_more() {
+async fn cases_list_pages_with_a_cursor_ask_for_more_and_suggest() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/loupe/cases"))
         .and(query_param("status", "waiting"))
-        .and(query_param("starting_after", "cas_0"))
+        .and(query_param("cursor", "cas_0"))
+        .and(query_param("matter_id", "mat_1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "cases": [case("waiting", 1, None)], "next_cursor": null
         })))
@@ -160,11 +173,11 @@ async fn cases_list_pages_with_starting_after_and_ask_for_more() {
     Mock::given(method("POST"))
         .and(path("/loupe/cases/cas_1/requests"))
         .and(body_partial_json(
-            json!({"asks": ["A newer statement"], "send": false}),
+            json!({"asks": ["A newer statement"], "days": 5, "send": false}),
         ))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
             "id": "lrq_1", "url": "https://unforged.sh/u/abc", "asks": ["A newer statement"],
-            "created_at": "x", "files": 0
+            "note": "", "sent": false, "created_at": "x", "chase_on": "2026-12-06", "answered": false
         })))
         .mount(&server)
         .await;
@@ -173,12 +186,21 @@ async fn cases_list_pages_with_starting_after_and_ask_for_more() {
         .respond_with(ResponseTemplate::new(200).set_body_json(case("waiting", 1, None)))
         .mount(&server)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/loupe/cases/cas_1/suggestions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"suggestions": [
+            {"ask": "Your October statement", "why": "October's balance doesn't follow on"}]})),
+        )
+        .mount(&server)
+        .await;
 
     let client = online(&server);
     let cases = client.loupe().cases();
     let page = cases
         .list(&CaseFilters {
             status: Some("waiting".into()),
+            matter_id: Some("mat_1".into()),
             cursor: Some("cas_0".into()),
             limit: None,
         })
@@ -187,11 +209,14 @@ async fn cases_list_pages_with_starting_after_and_ask_for_more() {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.next_cursor, None);
     let link = cases
-        .ask_for_more("cas_1", &["A newer statement"], None, false)
+        .ask_for_more("cas_1", &["A newer statement"], None, Some(5), false)
         .await
         .unwrap();
     assert_eq!(link.url.as_deref(), Some("https://unforged.sh/u/abc"));
+    assert_eq!(link.chase_on.as_deref(), Some("2026-12-06"));
     assert_eq!(cases.get("cas_1").await.unwrap().status, "waiting");
+    let ideas = cases.suggestions("cas_1").await.unwrap();
+    assert_eq!(ideas[0].ask, "Your October statement");
     // a note left out isn't sent as null
     let asked = server.received_requests().await.unwrap();
     let body: Value = serde_json::from_slice(&asked[1].body).unwrap();
@@ -204,7 +229,7 @@ async fn cases_say_what_is_wrong_before_sending() {
     let client = online(&server);
     let cases = client.loupe().cases();
     assert!(matches!(
-        cases.open(NewCase::applicant(" ")).await,
+        cases.open(NewCase::new(" ", "mortgages")).await,
         Err(Error::InvalidInput(_))
     ));
     let (_dir, [a, b, _]) = sample_files();
@@ -214,7 +239,7 @@ async fn cases_say_what_is_wrong_before_sending() {
         .unwrap_err();
     assert!(err.to_string().contains("one per document"), "{err}");
     assert!(matches!(
-        cases.ask_for_more("cas_1", &[], None, true).await,
+        cases.ask_for_more("cas_1", &[], None, None, true).await,
         Err(Error::InvalidInput(_))
     ));
     assert!(matches!(
@@ -566,7 +591,7 @@ async fn rate_limited_case_calls_retry_with_the_same_idempotency_key() {
     online(&server)
         .loupe()
         .cases()
-        .open(NewCase::applicant("Sam Lee").reference("APP-1042"))
+        .open(NewCase::new("Sam Lee", "mortgages").reference("APP-1042"))
         .await
         .unwrap();
     let sent = server.received_requests().await.unwrap();
