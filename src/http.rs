@@ -227,6 +227,23 @@ pub(crate) struct HttpConfig {
     pub poll_interval: Duration,
 }
 
+/// TLS for every request (UNF-1178): aws-lc-rs, which offers hybrid post-quantum key exchange
+/// first, with the Mozilla root certificates, HTTP/2 and HTTP/1.1.
+fn tls_config() -> Result<rustls::ClientConfig> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| Error::Connection {
+            message: format!("the HTTP client couldn't be set up: {e}"),
+            sent: false,
+        })?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
 /// Sends requests, retrying the ones that are safe to retry.
 #[derive(Clone)]
 pub(crate) struct Transport {
@@ -238,6 +255,7 @@ pub(crate) struct Transport {
 impl Transport {
     pub fn new(config: HttpConfig) -> Result<Self> {
         let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls_config()?)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(config.timeout)
             .build()
@@ -507,5 +525,21 @@ mod tests {
         assert!(ct.starts_with("multipart/form-data; boundary=unforged-"));
         let text = String::from_utf8(body).unwrap();
         assert!(text.contains("filename=\"a\\\"b.pdf\""));
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use super::tls_config;
+
+    #[test]
+    fn offers_post_quantum_key_exchange_first() {
+        let config = tls_config().unwrap();
+        let first = config.crypto_provider().kx_groups[0].name();
+        assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
+        assert_eq!(
+            config.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        );
     }
 }
