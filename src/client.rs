@@ -65,6 +65,9 @@ pub(crate) struct OfflineSettings {
     pub reference_source: Option<ReferenceSource>,
     pub templates: Vec<PathBuf>,
     pub auto_approve: bool,
+    /// The local API (`unforged-loupe serve`), for the calls the binaries don't answer on their
+    /// own, such as cases and decisions.
+    pub local: Transport,
 }
 
 impl OfflineSettings {
@@ -187,6 +190,14 @@ impl Unforged {
         )?))
     }
 
+    /// The API online, or the local API offline: for calls that work the same either way.
+    pub(crate) fn api(&self) -> &Transport {
+        match &*self.backend {
+            Backend::Hosted(t) => t,
+            Backend::Offline(o) => &o.local,
+        }
+    }
+
     pub(crate) fn hosted(&self, what: &str) -> Result<&Transport> {
         match &*self.backend {
             Backend::Hosted(t) => Ok(t),
@@ -234,7 +245,11 @@ pub struct Builder {
     temp_dir: Option<PathBuf>,
     templates: Vec<PathBuf>,
     auto_approve: bool,
+    local_url: Option<String>,
 }
+
+/// Where the local API listens unless told otherwise (UNF-1146).
+pub const DEFAULT_LOCAL_URL: &str = "http://127.0.0.1:8471";
 
 fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.trim().is_empty())
@@ -374,13 +389,43 @@ impl Builder {
         self
     }
 
+    /// Offline: the local API's address (else `UNFORGED_LOCAL_URL`, else
+    /// `http://127.0.0.1:8471`). Start it with `unforged-loupe serve`.
+    pub fn local_url(mut self, url: impl Into<String>) -> Self {
+        self.local_url = Some(url.into());
+        self
+    }
+
     pub fn build(self) -> Result<Unforged> {
         let mode = match self.mode {
             Some(m) => m,
             None => Mode::parse(&env("UNFORGED_MODE").unwrap_or_default())?,
         };
+        let timeout = self.timeout.unwrap_or(Duration::from_secs(60));
+        let max_retries = self.max_retries.unwrap_or(2);
+        let poll_interval = self.poll_interval.unwrap_or(Duration::from_secs(1));
         let backend = match mode {
             Mode::Offline => Backend::Offline(Box::new(OfflineSettings {
+                local: Transport::new(HttpConfig {
+                    // a local key (`unforged-loupe keys create`), when the local API asks for one
+                    api_key: self
+                        .api_key
+                        .clone()
+                        .or_else(|| env("UNFORGED_API_KEY"))
+                        .unwrap_or_default(),
+                    base_url: self
+                        .local_url
+                        .or_else(|| env("UNFORGED_LOCAL_URL"))
+                        .unwrap_or_else(|| DEFAULT_LOCAL_URL.to_string()),
+                    api_version: self
+                        .api_version
+                        .clone()
+                        .or_else(|| env("UNFORGED_API_VERSION")),
+                    org: None,
+                    timeout,
+                    max_retries,
+                    poll_interval,
+                })?,
                 nib_binary: self.nib_binary,
                 loupe_binary: self.loupe_binary,
                 licence_server_binary: self.licence_server_binary,
@@ -416,9 +461,9 @@ impl Builder {
                     base_url,
                     api_version: self.api_version.or_else(|| env("UNFORGED_API_VERSION")),
                     org: self.org,
-                    timeout: self.timeout.unwrap_or(Duration::from_secs(60)),
-                    max_retries: self.max_retries.unwrap_or(2),
-                    poll_interval: self.poll_interval.unwrap_or(Duration::from_secs(1)),
+                    timeout,
+                    max_retries,
+                    poll_interval,
                 })?)
             }
         };

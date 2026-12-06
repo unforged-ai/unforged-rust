@@ -60,10 +60,40 @@ jobs:
           command -v cargo-deny >/dev/null || cargo install cargo-deny --locked
           cargo deny check
 
+  # The shared conformance scenarios every Unforged SDK passes (UNF-1147). The suite is published
+  # on the platform repository's releases; CONFORMANCE_TOKEN is a read-only token for it.
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch the suite
+        id: suite
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "CONFORMANCE_TOKEN isn't set, so the scenarios can't be fetched"
+            exit 0
+          fi
+          tag=$(gh release list -R unforged-ai/platform --limit 100 --json tagName \
+            --jq '[.[].tagName | select(startswith("conformance-v"))][0]')
+          gh release download "$tag" -R unforged-ai/platform --pattern 'conformance-*.tar.gz' --dir /tmp
+          mkdir -p /tmp/conformance && tar -xzf /tmp/conformance-*.tar.gz -C /tmp/conformance --strip-components=1
+          echo "dir=/tmp/conformance" >> "$GITHUB_OUTPUT"
+      - name: Toolchain
+        if: steps.suite.outputs.dir != ''
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Play the scenarios
+        if: steps.suite.outputs.dir != ''
+        env:
+          UNFORGED_CONFORMANCE_DIR: ${{ steps.suite.outputs.dir }}
+        run: cargo test --test conformance -- --nocapture
+
   # One status for a ruleset: green only when every job it needs passed (ticket-ids is skipped on
   # a push to main and passes).
   ci:
-    needs: [ticket-ids, rust]
+    needs: [ticket-ids, rust, conformance]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2

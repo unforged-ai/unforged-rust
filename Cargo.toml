@@ -18,7 +18,11 @@ default = []
 blocking = ["tokio/rt"]
 
 [dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-no-provider", "http2"] }
+# (UNF-1178) the client's own TLS: aws-lc-rs offers hybrid post-quantum key exchange
+# (X25519MLKEM768) first, falling back to X25519 for servers without it
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "prefer-post-quantum"] }
+webpki-roots = "1"
 tokio = { version = "1", features = ["process", "time", "fs", "io-util", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -31,8 +35,67 @@ url = "2"
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "fs", "io-util"] }
 wiremock = "0.6"
+regex = "1"
 tempfile = "3"
+
+# Examples by where they run (UNF-1143): online, offline, or both with UNFORGED_MODE.
+[[example]]
+name = "quickstart"
+path = "examples/online/quickstart.rs"
+
+[[example]]
+name = "loupe"
+path = "examples/online/loupe.rs"
+
+[[example]]
+name = "webhook"
+path = "examples/online/webhook.rs"
+
+[[example]]
+name = "upload_link"
+path = "examples/online/upload_link.rs"
+
+[[example]]
+name = "money_story"
+path = "examples/online/money_story.rs"
+
+[[example]]
+name = "offline"
+path = "examples/offline/offline.rs"
+
+[[example]]
+name = "offline_extract_then_verify"
+path = "examples/offline/offline_extract_then_verify.rs"
+
+[[example]]
+name = "offline_forms"
+path = "examples/offline/offline_forms.rs"
+
+[[example]]
+name = "offline_reference_formats"
+path = "examples/offline/offline_reference_formats.rs"
+
+[[example]]
+name = "offline_reference_sources"
+path = "examples/offline/offline_reference_sources.rs"
+
+[[example]]
+name = "offline_signature_or_document"
+path = "examples/offline/offline_signature_or_document.rs"
+
+[[example]]
+name = "give_licence"
+path = "examples/offline/give_licence.rs"
+
+[[example]]
+name = "same_code_both_modes"
+path = "examples/both/same_code_both_modes.rs"
+
+[[example]]
+name = "cases"
+path = "examples/both/cases.rs"
 
 [[example]]
 name = "blocking"
+path = "examples/online/blocking.rs"
 required-features = ["blocking"]

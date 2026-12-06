@@ -3,6 +3,9 @@ use serde_json::Value;
 use crate::json::{arr, b, f, obj, s, st, strings, u};
 use crate::nib::Decision;
 
+use super::story::{stories, MoneyStory};
+use super::Introducer;
+
 /// A finding: something about the documents that suggests they aren't what they seem.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signal {
@@ -98,6 +101,10 @@ pub struct LoupeResult {
     pub signals: Vec<Signal>,
     /// The engine, detector and policy versions that gave the verdict.
     pub versions: Value,
+    /// For each applicant: income, job, deposit and outgoings, every figure with its lines.
+    pub money_story: Vec<MoneyStory>,
+    /// The policy rule that decided what happens to the check, when one applied.
+    pub route: Option<Value>,
     pub raw: Value,
 }
 
@@ -123,6 +130,8 @@ impl LoupeResult {
                 .collect(),
             signals: arr(v, "signals").iter().map(Signal::from_json).collect(),
             versions: obj(v, "versions"),
+            money_story: stories(v),
+            route: v.get("route").filter(|r| r.is_object()).cloned(),
             raw: v.clone(),
         }
     }
@@ -138,6 +147,8 @@ impl LoupeResult {
             trusted_because: doc.trusted_because.clone(),
             signals: Vec::new(),
             versions: obj(v, "versions"),
+            money_story: stories(v),
+            route: v.get("route").filter(|r| r.is_object()).cloned(),
             raw: v.clone(),
             documents: vec![doc],
         }
@@ -178,6 +189,14 @@ pub struct LoupeCheck {
     pub review: Option<Review>,
     pub assigned_to: Option<String>,
     pub assigned_at: Option<String>,
+    /// The case it belongs to, when it's a round of one.
+    pub case_id: Option<String>,
+    /// Which round of its case it is, from 1.
+    pub round: Option<u32>,
+    /// Your reference for the applicant.
+    pub applicant: Option<String>,
+    /// The broker or introducer who sent the documents.
+    pub introducer: Option<Introducer>,
     pub raw: Value,
 }
 
@@ -216,6 +235,24 @@ impl LoupeCheck {
             }),
             assigned_to: s(v, "assigned_to"),
             assigned_at: s(v, "assigned_at"),
+            case_id: v
+                .get("case")
+                .and_then(|c| s(c, "case_id"))
+                .or_else(|| s(v, "case_id")),
+            round: v
+                .get("case")
+                .and_then(|c| u(c, "round"))
+                .or_else(|| u(v, "round"))
+                .map(|r| r as u32),
+            applicant: match v.get("applicant") {
+                Some(Value::String(a)) => Some(a.clone()),
+                Some(a @ Value::Object(_)) => s(a, "reference"),
+                _ => None,
+            },
+            introducer: v
+                .get("introducer")
+                .filter(|i| i.is_object())
+                .and_then(|i| crate::model::decode(i.clone()).ok()),
             raw: v.clone(),
         }
     }

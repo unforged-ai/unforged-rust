@@ -67,6 +67,75 @@ Documents sent together are checked together, so a page that turns up twice, or 
 agree between them, are found too. Online, `client.loupe().checks()` gives you the review queue,
 the evidence pack and the decision your team records.
 
+Tell Loupe who the documents are from and what the applicant told you, and it compares the two:
+
+```rust
+use unforged::loupe::{Declared, Introducer, LoupeOptions};
+
+let options = LoupeOptions::default()
+    .applicant("APP-1042")
+    .introducer(Introducer::new("br_7").named("Best Brokers"))
+    .declared(Declared { yearly_income: Some(42_000), ..Declared::default() });
+```
+
+### Cases: ask for more, then decide
+
+When something doesn't look right, open a case, ask the applicant for more, and check what they
+send against what they sent before. The same code works online and offline:
+
+```rust
+use unforged::loupe::{LoupeOptions, NewCase, Outcome, Replaces};
+
+let cases = client.loupe().cases();
+let case = cases.open(NewCase::new("Sam Lee", "mortgages").reference("APP-1042")).await?;
+cases.add_round(&case.id, ["statement.pdf", "payslip.pdf"], &[], LoupeOptions::default()).await?;
+
+// Their new statement takes the place of the first one, so the two are compared.
+cases.add_round(&case.id, ["new-statement.pdf"], &[Some(Replaces::new(1, 0))], LoupeOptions::default()).await?;
+cases.review(&case.id, Outcome::Genuine, "Matches the bank's own copy").await?;
+```
+
+Online, `cases.ask_for_more(&case.id, &["Your October statement"], None, Some(5), true)` emails the
+applicant a link to send it. Offline, run `unforged-loupe serve` next to your code and the cases
+calls go to it (it listens on `http://127.0.0.1:8471`, or set `UNFORGED_LOCAL_URL`). Keep the case
+ids you get back: offline, your own system is where the case lives between runs.
+
+### The money story and summaries
+
+A finished check tells the story of each applicant's money: income from the payslips and what the
+statements support, how long they've been in the job, where the deposit came from, and what goes
+out each month. Every figure is in pence, with the lines on the documents it came from.
+
+```rust
+for story in check.result.iter().flat_map(|r| &r.money_story) {
+    println!("{}", story.headline);
+    for row in story.monthly_table() {
+        println!("{} {:?} {:?}", row.month, row.payslip_pence, row.paid_in_pence);
+    }
+}
+if let Some(summary) = client.loupe().summary(&check.id).await? {
+    println!("{}", summary.wrong);
+}
+```
+
+### Everything else Loupe does
+
+| Call | What it's for | Where |
+|---|---|---|
+| `loupe().check(files, options)` | check documents and wait for the answer | both |
+| `loupe().cases()` | open, list, get, `add_round`, `ask_for_more`, `suggestions`, `review` | both |
+| `loupe().review(check, outcome, note)` | record what your team decided | both |
+| `loupe().summary(check)` | a short write-up for the person deciding | both |
+| `loupe().checks()` | create, get, wait, list, evidence pack, assign | both (offline, through your local API) |
+| `loupe().requests()` | upload links to send applicants | online |
+| `loupe().introducers(days)` | how each broker's documents compare | online |
+| `loupe().overview(days)` | your checks by kind, issuer, channel and introducer | online |
+| `loupe().account()` | settings, document policy, saved policies, trying rules, documents and pages, keeping evidence in Folio, audit files, embeds, the overview as CSV, webhooks | online |
+
+A few parts of the API aren't here because your server never calls them: the pages your
+applicants upload to, the check you embed in your own system, and the register lookups the offline
+binary makes for you. Connecting a bank account isn't available yet.
+
 ## Run it offline
 
 With the binaries and your licence from the delivery pack:
@@ -136,7 +205,9 @@ nib.verify("mandate.pdf", refs.clone().target(Target::region(2, 140, 1980, 900, 
 nib.verify("photo-of-form.jpg", refs.document().save_crops("crops/")).await?;
 ```
 
-The examples folder runs each of these against your own files:
+The examples are grouped by where they run: `examples/online`, `examples/offline` and
+`examples/both` (the same code either way, picked by `UNFORGED_MODE`). The offline ones run each of
+these against your own files:
 
 | Example | Shows |
 |---|---|
@@ -309,6 +380,19 @@ if event.event_type == "job.completed" {
 Pass the body exactly as it arrived. We may send an event more than once, so skip an `event.id`
 you've already handled.
 
+Loupe's events read as types of their own:
+
+```rust
+use unforged::webhooks::LoupeEvent;
+
+match event.loupe() {
+    Some(LoupeEvent::CheckCompleted { check_id, case_id, .. }) => { /* fetch the check */ }
+    Some(LoupeEvent::Case { what, case_id, .. }) if what == "round_added" => { /* … */ }
+    Some(LoupeEvent::IntroducerFlagged { introducer_id, flagged_share, .. }) => { /* … */ }
+    _ => {}
+}
+```
+
 ## Development
 
 ```bash
@@ -316,8 +400,10 @@ just check   # fmt, clippy, tests and cargo deny, as CI runs them
 just hooks   # the pre-push hook
 ```
 
-The tests run against a stand-in API and stand-in binaries. To run them against the real offline
-binaries too: `just test-real <pack folder> <licence file> <test kit files folder>`.
+The tests run against a stand-in API and stand-in binaries, and run the examples too. To run them
+against the real offline binaries too: `just test-real <pack folder> <licence file> <test kit files
+folder>`. Every Unforged SDK passes the same conformance scenarios: `just conformance <suite
+folder>` plays them against this one.
 
 ## Licence
 

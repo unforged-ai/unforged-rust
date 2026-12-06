@@ -16,3 +16,7 @@ check:
 test-real pack licence files:
     UNFORGED_TEST_BINARY={{pack}}/unforged-nib UNFORGED_TEST_LOUPE_BINARY={{pack}}/unforged-loupe \
     UNFORGED_TEST_LICENCE={{licence}} UNFORGED_TEST_FILES={{files}} cargo test --test real_binaries -- --nocapture
+
+# The shared conformance scenarios, from the unpacked suite: just conformance ~/conformance
+conformance dir:
+    UNFORGED_CONFORMANCE_DIR={{dir}} cargo test --test conformance -- --nocapture
