@@ -5,13 +5,13 @@ edition = "2021"
 rust-version = "1.89"
 description = "Unforged for Rust: check signatures with Nib and documents with Loupe, through the API or fully offline."
 license = "MIT"
-publish = false
 readme = "README.md"
 homepage = "https://unforged.ai"
-documentation = "https://unforged.ai/nib/docs"
+documentation = "https://docs.rs/unforged"
 repository = "https://github.com/unforged-ai/unforged-rust"
 keywords = ["unforged", "signature", "verification", "fraud", "documents"]
 categories = ["api-bindings"]
+include = ["src/**", "examples/**", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [features]
 default = []
