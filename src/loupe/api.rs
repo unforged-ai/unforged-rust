@@ -118,6 +118,51 @@ pub struct NewRequest {
     pub introducer: Option<Introducer>,
     /// Your reference for the applicant.
     pub applicant: Option<String>,
+    /// What the applicant told you; they can add to it on their upload page.
+    pub declared: Option<super::Declared>,
+}
+
+/// The person giving the applicant part of their deposit, asked for their own documents.
+#[derive(Debug, Clone, Default)]
+pub struct NewGiver {
+    pub giver_name: String,
+    /// Leave it out to pass the link on yourself.
+    pub giver_email: Option<String>,
+    /// Needed only when the check or link doesn't already have the applicant's name.
+    pub applicant_name: Option<String>,
+    /// How long the link lasts, up to 7 days.
+    pub days: Option<u32>,
+}
+
+impl NewGiver {
+    pub fn named(giver_name: impl Into<String>) -> Self {
+        Self {
+            giver_name: giver_name.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn email(mut self, email: impl Into<String>) -> Self {
+        self.giver_email = Some(email.into());
+        self
+    }
+
+    pub fn days(mut self, days: u32) -> Self {
+        self.days = Some(days);
+        self
+    }
+
+    fn to_json(&self) -> Result<Value> {
+        if self.giver_name.trim().is_empty() {
+            return Err(Error::invalid("a giver's link needs the giver's name"));
+        }
+        Ok(crate::model::strip_nulls(json!({
+            "giver_name": self.giver_name,
+            "giver_email": self.giver_email,
+            "applicant_name": self.applicant_name,
+            "days": self.days,
+        })))
+    }
 }
 
 impl NewRequest {
@@ -145,6 +190,11 @@ impl NewRequest {
 
     pub fn days(mut self, days: u32) -> Self {
         self.days = Some(days);
+        self
+    }
+
+    pub fn declared(mut self, declared: super::Declared) -> Self {
+        self.declared = Some(declared);
         self
     }
 
@@ -182,6 +232,9 @@ impl Requests<'_> {
         if let Some(i) = request.introducer {
             body["introducer"] = json!({ "id": i.id, "name": i.name });
         }
+        if let Some(d) = &request.declared {
+            body["declared"] = d.to_json();
+        }
         let r = Request::post("/loupe/requests").json(crate::model::strip_nulls(body));
         decode(self.http.json(r).await?)
     }
@@ -193,6 +246,16 @@ impl Requests<'_> {
             .json(Request::get("/loupe/requests").opt("limit", limit))
             .await?;
         list(&v, "requests")
+    }
+
+    /// A link for the person giving part of the deposit, for their statements and gift letter.
+    pub async fn ask_giver(&self, request_id: &str, giver: NewGiver) -> Result<Value> {
+        let r = Request::post(format!(
+            "/loupe/requests/{}/givers",
+            check_id(request_id, "request id")?
+        ))
+        .json(giver.to_json()?);
+        self.http.json(r).await
     }
 }
 
@@ -365,6 +428,33 @@ impl<'a> LoupeAccount<'a> {
         let r = Request::get("/loupe/overview.csv")
             .opt("days", days)
             .accept("text/csv");
+        self.http.bytes(r).await
+    }
+
+    /// Ask a question about a check's sums, answered from its documents.
+    pub async fn ask(&self, check_id: &str, question: &str) -> Result<String> {
+        let r = Request::post(format!("/loupe/checks/{}/ask", check_id_ok(check_id)?))
+            .json(json!({ "question": question }));
+        let v = self.http.json(r).await?;
+        Ok(crate::json::s(&v, "answer").unwrap_or_default())
+    }
+
+    /// A link for the person giving part of the deposit; what they send joins this check.
+    pub async fn ask_giver(&self, check_id: &str, giver: NewGiver) -> Result<Value> {
+        let r = Request::post(format!("/loupe/checks/{}/givers", check_id_ok(check_id)?))
+            .json(giver.to_json()?);
+        self.http.json(r).await
+    }
+
+    /// Everything a check holds about the `applicant` or the `giver`, as a zip, for when they ask
+    /// you for their data.
+    pub async fn personal_data(&self, check_id: &str, person: Option<&str>) -> Result<Vec<u8>> {
+        let r = Request::get(format!(
+            "/loupe/checks/{}/personal-data",
+            check_id_ok(check_id)?
+        ))
+        .opt("for", person)
+        .accept("application/zip");
         self.http.bytes(r).await
     }
 

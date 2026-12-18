@@ -413,6 +413,37 @@ impl Transport {
         })
     }
 
+    /// PUT bytes to a link the API signed, with only the headers it gave: no key goes with it.
+    pub async fn put_signed(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        data: Vec<u8>,
+    ) -> Result<HeaderMap> {
+        let mut attempt = 0;
+        loop {
+            let mut rb = self.client.put(url).body(data.clone());
+            for (k, v) in headers {
+                rb = rb.header(k.as_str(), v.as_str());
+            }
+            let resp = self.exchange(rb, "the upload link").await;
+            match resp {
+                Ok(r) if (200..300).contains(&r.status) => return Ok(r.headers),
+                Ok(r) if r.status < 500 && r.status != 429 => {
+                    return Err(Error::Api(Box::new(to_error(&r))))
+                }
+                Err(e) if attempt >= self.config.max_retries => return Err(e),
+                Ok(r) if attempt >= self.config.max_retries => {
+                    return Err(Error::Api(Box::new(to_error(&r))))
+                }
+                _ => {
+                    attempt += 1;
+                    tokio::time::sleep(backoff(attempt, None)).await;
+                }
+            }
+        }
+    }
+
     pub async fn json(&self, req: Request) -> Result<Value> {
         self.send(req, &[]).await?.json()
     }

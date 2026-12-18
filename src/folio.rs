@@ -15,6 +15,12 @@ use crate::model::{decode, list};
 use crate::page::Page;
 use crate::webhook_endpoints::Webhooks;
 
+mod storage;
+pub use storage::{
+    Export, ExportOptions, Exports, Imports, Link, NewGrant, Pin, Pins, RestoreOptions, Upload,
+    Uploads,
+};
+
 const MAX_DIRECT_BYTES: usize = 50 * 1024 * 1024;
 
 /// What a filed document comes back with.
@@ -886,7 +892,7 @@ impl Records<'_> {
         let (own_name, data) = file.into().read().await?;
         if data.len() > MAX_DIRECT_BYTES {
             return Err(Error::invalid(
-                "this file is over 50 MB, the most we take in one request; get in touch and we'll set you up for larger files",
+                "this file is over 50 MB, the most we take in one request; file it with folio.uploads().file(path, ..) instead",
             ));
         }
         decode(

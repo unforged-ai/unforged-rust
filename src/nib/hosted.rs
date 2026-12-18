@@ -418,6 +418,32 @@ impl<'a> Checks<'a> {
         .accept("image/png");
         self.http.bytes(r).await
     }
+
+    /// A signer match's `n`-th specimen page, to mark a signature on, as PNG bytes.
+    pub async fn specimen_page_image(&self, job_id: &str, index: u32, n: u32) -> Result<Vec<u8>> {
+        let r = Request::get(format!(
+            "/nib/checks/{}/items/{index}/specimen-pages/{n}/image",
+            check_id(job_id, "job id")?
+        ))
+        .accept("image/png");
+        self.http.bytes(r).await
+    }
+
+    /// Signature `s` found on document `d` of a signer match, as PNG bytes.
+    pub async fn document_signature_image(
+        &self,
+        job_id: &str,
+        index: u32,
+        d: u32,
+        s: u32,
+    ) -> Result<Vec<u8>> {
+        let r = Request::get(format!(
+            "/nib/checks/{}/items/{index}/documents/{d}/signatures/{s}/image",
+            check_id(job_id, "job id")?
+        ))
+        .accept("image/png");
+        self.http.bytes(r).await
+    }
 }
 
 /// The people you check, and their reference signatures (online only).

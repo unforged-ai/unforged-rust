@@ -526,6 +526,43 @@ impl<'a> Sig<'a> {
         decode(self.0.json(r).await?)
     }
 
+    /// Start a new draft from a package, with its documents, signers and fields.
+    pub async fn copy_package(&self, package_id: &str) -> Result<SigPackage> {
+        let r = Request::post(format!("/sig/packages/{}/copy", pid(package_id)?));
+        decode(self.0.json(r).await?)
+    }
+
+    /// Save a draft's details (any of `title`, `message`, `reference`, `signers`, `fields` and
+    /// the rest of the draft as the API reference lists them), and send it with `"send": true`.
+    pub async fn save_draft(&self, package_id: &str, draft: Value) -> Result<SigPackage> {
+        let r = Request::new(
+            reqwest::Method::PUT,
+            format!("/sig/packages/{}/draft", pid(package_id)?),
+        )
+        .json(draft);
+        decode(self.0.json(r).await?)
+    }
+
+    /// How many packages are with signers, waiting for review, drafts, and signed this month.
+    pub async fn counts(&self) -> Result<Value> {
+        self.0.json(Request::get("/sig/counts")).await
+    }
+
+    /// Where signers go once they've finished, and the sites allowed to send them back.
+    pub async fn return_settings(&self) -> Result<Value> {
+        self.0.json(Request::get("/sig/settings/return")).await
+    }
+
+    pub async fn set_return_settings(
+        &self,
+        default_url: Option<&str>,
+        origins: &[&str],
+    ) -> Result<Value> {
+        let r = Request::new(reqwest::Method::PUT, "/sig/settings/return")
+            .json(json!({ "default_url": default_url, "origins": origins }));
+        self.0.json(r).await
+    }
+
     /// Documents signed and the charge so far, for `current` or a month like `2026-10`.
     pub async fn usage(&self, period: &str) -> Result<SigUsage> {
         decode(
