@@ -4,12 +4,20 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      require_conformance:
+        type: boolean
+        default: false
+    secrets:
+      CONFORMANCE_TOKEN:
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -67,6 +75,7 @@ jobs:
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
+      REQUIRE: ${{ inputs.require_conformance }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the suite
@@ -74,6 +83,7 @@ jobs:
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "CONFORMANCE_TOKEN isn't set, so the scenarios can't be fetched"
+            [ "$REQUIRE" != true ] || exit 1
             exit 0
           fi
           tag=$(gh release list -R unforged-ai/platform --limit 100 --json tagName \

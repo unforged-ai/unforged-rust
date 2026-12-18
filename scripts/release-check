@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Before a release (UNF-1337): the version is semver, matches Cargo.toml, isn't tagged yet, and
+# CHANGELOG.md has a section for it, which is printed as the release notes.
+set -euo pipefail
+version="${1:?usage: scripts/release-check <version>}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "release: '$version' isn't a version like 0.2.0" >&2; exit 1; }
+cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+[ "$cargo_version" = "$version" ] || { echo "release: Cargo.toml says $cargo_version, not $version; bump it in a pull request first" >&2; exit 1; }
+if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+  echo "release: v$version is already tagged" >&2; exit 1
+fi
+notes=$(awk -v v="## $version" '$0==v{on=1;next} on&&/^## /{exit} on{print}' CHANGELOG.md | sed '/./,$!d')
+[ -n "$notes" ] || { echo "release: CHANGELOG.md has no '## $version' section" >&2; exit 1; }
+printf '%s\n' "$notes"
