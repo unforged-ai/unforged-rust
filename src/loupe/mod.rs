@@ -2,6 +2,7 @@
 mod api;
 mod cases;
 mod models;
+mod network;
 mod story;
 
 use std::time::{Duration, Instant};
@@ -10,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 pub use api::{
-    AuditFile, Embed, IntroducerFigures, Introducers, KeepInFolio, LoupeAccount, NewRequest,
-    Overview, OverviewCount, OverviewFinding, Requests, RulesTried, SavedPolicy, Summary,
+    AuditFile, Embed, IntroducerFigures, Introducers, KeepInFolio, LoupeAccount, NewGiver,
+    NewRequest, Overview, OverviewCount, OverviewFinding, Requests, RulesTried, SavedPolicy,
+    Summary,
 };
 pub use cases::{
     Case, CaseApplicant, CaseAsk, CaseEvent, CaseFilters, CaseReview, CaseRound, Cases, Comparison,
@@ -21,6 +23,7 @@ pub use models::{
     Assurance, CheckedDocument, DocumentResult, LoupeCheck, LoupeReport, LoupeResult, Review,
     Signal,
 };
+pub use network::Network;
 pub use story::{
     ApplicantKind, Commitments, Deposit, DepositPart, Figure, Income, IncomeSource, Job,
     MoneyStory, PayMonth, PayRow, StoryNote, Unconfirmed,
@@ -85,13 +88,76 @@ impl Introducer {
     }
 }
 
-/// What the applicant told you about themselves.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What the applicant told you about themselves, all of it optional. Amounts are in pence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Declared {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub postcode: Option<String>,
-    /// In pounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub yearly_income: Option<u64>,
+    /// `salaried`, `variable`, `contractor`, `sole_trader`, `director`, `retired`, `benefits` or
+    /// `landlord`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applicant_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_time_buyer: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub employer: Option<String>,
+    /// Like `2021-04-06`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_on: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deposit: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deposit_sources: Vec<DepositSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monthly_commitments: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yearly_turnover: Option<u64>,
+    /// The properties a landlord lets, by postcode or first line of the address.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<String>,
+    /// On a joint application, the second applicant's own details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint: Option<Box<Declared>>,
+}
+
+/// Where part of the deposit comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DepositSource {
+    /// `savings`, `gift`, `inheritance`, `property_sale`, `investments`, `lifetime_isa` or `other`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount: Option<u64>,
+    /// For a gift, who is giving it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub giver: Option<String>,
+}
+
+impl DepositSource {
+    pub fn new(kind: impl Into<String>, amount: u64) -> Self {
+        Self {
+            kind: kind.into(),
+            amount: Some(amount),
+            giver: None,
+        }
+    }
+
+    pub fn gift(amount: u64, giver: impl Into<String>) -> Self {
+        Self {
+            kind: "gift".into(),
+            amount: Some(amount),
+            giver: Some(giver.into()),
+        }
+    }
+}
+
+impl Declared {
+    pub(crate) fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
 }
 
 impl LoupeOptions {
@@ -292,6 +358,16 @@ impl<'a> Loupe<'a> {
         })
     }
 
+    /// The fraud network: matches with other members' checks, challenges, conversations and
+    /// alerts (online only).
+    pub fn network(&self) -> Result<Network<'a>> {
+        Ok(Network {
+            http: self.client.hosted(
+                "the fraud network is shared between members online, so it's online only",
+            )?,
+        })
+    }
+
     /// Who this offline copy is licensed to, what it can do, and until when (offline only).
     pub async fn licence(&self) -> Result<OfflineLicence> {
         match &*self.client.backend {
@@ -430,12 +506,7 @@ pub(crate) async fn check_parts(files: Vec<File>, options: &LoupeOptions) -> Res
         ));
     }
     if let Some(d) = &options.declared {
-        parts.push(Part::json(
-            "declared",
-            &crate::model::strip_nulls(
-                json!({ "name": d.name, "postcode": d.postcode, "yearly_income": d.yearly_income }),
-            ),
-        ));
+        parts.push(Part::json("declared", &d.to_json()));
     }
     Ok(parts)
 }

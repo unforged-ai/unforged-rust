@@ -458,6 +458,32 @@ impl Licensing<'_> {
     }
 }
 
+impl Licensing<'_> {
+    /// Your developer licence, if you have one, and whether you can take one (online only).
+    pub async fn developer(&self) -> Result<Value> {
+        let t = self.online(ONLINE_ONLY)?;
+        t.json(Request::get("/licensing/developer")).await
+    }
+
+    /// Take a developer licence, to build against the offline binaries (online only).
+    pub async fn take_developer(&self) -> Result<ShortLivedLicence> {
+        let t = self.online(ONLINE_ONLY)?;
+        decode(t.json(Request::post("/licensing/developer")).await?)
+    }
+
+    /// Short-lived links to every file of a release for one platform, such as `linux-x86_64`;
+    /// `version` may be `latest` (online only).
+    pub async fn release_pack(&self, version: &str, platform: &str) -> Result<Value> {
+        let t = self.online(ONLINE_ONLY)?;
+        let path = format!(
+            "/licensing/releases/{}/packs/{}",
+            seg(version, "version")?,
+            seg(platform, "platform")?
+        );
+        t.json(Request::get(path)).await
+    }
+}
+
 const ONLINE_ONLY: &str =
     "this comes from your Unforged workspace, so it needs an online client with your API key";
 
